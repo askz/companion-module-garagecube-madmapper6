@@ -1,0 +1,34 @@
+{
+	"$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+	"type": "connection",
+	"id": "garagecube-madmapper6",
+	"name": "GarageCube: MadMapper 6",
+	"shortname": "madmapper6",
+	"description": "Control MadMapper 6 over OSC (cues, conductor, surfaces, fixtures, media), with live state through OSC Query",
+	"version": "0.0.0",
+	"license": "MIT",
+	"repository": "git+https://github.com/jb-guedon/companion-module-garagecube-madmapper6.git",
+	"bugs": "https://github.com/jb-guedon/companion-module-garagecube-madmapper6/issues",
+	"maintainers": [
+		{
+			"name": "JB",
+			"email": "jb.guedon@proton.me"
+		}
+	],
+	"runtime": {
+		"type": "node26",
+		"api": "nodejs-ipc",
+		"apiVersion": "0.0.0",
+		"entrypoint": "../dist/main.js"
+	},
+	"legacyIds": ["garagecube-madmapper"],
+	"manufacturer": "GarageCube",
+	"products": ["MadMapper 6"],
+	"keywords": ["projection mapping", "video", "led", "dmx", "laser", "osc", "oscquery", "vj"],
+	"bonjourQueries": {
+		"bonjourHost": {
+			"type": "oscjson",
+			"protocol": "tcp"
+		}
+	}
+}

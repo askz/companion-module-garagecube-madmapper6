@@ -1,0 +1,41 @@
+import type { LightSet } from './common/edition.js'
+
+/** What the "light" edition of the MadMapper 6 module keeps (see "def param light.xlsx") */
+export const LIGHT: LightSet = {
+	actions: new Set([
+		'master_level',
+		'master_color',
+		'media_playback',
+		'media_position',
+		'media_audio_level',
+		'surface_visible',
+		'surface_opacity',
+		'surface_color',
+		'fixture_luminosity',
+		'fixture_visible',
+		'fixture_color',
+		'bank_select',
+		'cue_play',
+		'scene_play',
+		'column_start',
+		'cue_navigate',
+		'conductor_transport',
+		'conductor_loop',
+		'conductor_marker',
+		'editor_transport',
+		'app_fullscreen',
+		'preview_text',
+		'custom_osc',
+	]),
+	feedbacks: new Set([
+		'master_switch',
+		'media_time',
+		'media_playback',
+		'surface_visible',
+		'fixture_visible',
+		'bank_selected',
+		'cue_playing',
+		'scene_playing',
+		'column_playing',
+	]),
+}
