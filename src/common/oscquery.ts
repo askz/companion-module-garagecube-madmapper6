@@ -54,7 +54,10 @@ export interface CommonStructure {
 	/** media id (OSC name) -> name shown in MadMapper */
 	mediaLabels: Record<string, string>
 	modules: string[]
+	/** surface paths below /surfaces: "surface", or "folder/surface" for a surface inside a folder */
 	surfaces: string[]
+	/** surface path inside a folder -> "folder / surface" */
+	surfaceLabels: Record<string, string>
 	fixtures: FixtureInfo[]
 	videoOutputs: number
 	/** Bank names, as MadMapper lists them in the active bank's choices */
@@ -76,6 +79,7 @@ export const EMPTY_COMMON: CommonStructure = {
 	mediaLabels: {},
 	modules: [],
 	surfaces: [],
+	surfaceLabels: {},
 	fixtures: [],
 	videoOutputs: 1,
 	banks: ['Bank-1'],
@@ -214,6 +218,28 @@ function collectFixtures(node: OscQueryNode | undefined, relPath: string, labels
 	}
 }
 
+/**
+ * Surfaces inside a folder of surfaces, as [path below /surfaces, "folder / surface"], folders within folders too.
+ * A folder has its own visible, opacity and color, like a surface: what tells it apart is that its children
+ * have an opacity (its "color" child has none).
+ */
+function collectNestedSurfaces(
+	node: OscQueryNode | undefined,
+	relPath: string,
+	labels: string[],
+	out: [string, string][],
+): void {
+	const children = Object.entries(node?.CONTENTS ?? {})
+		.filter(([, child]) => isFolder(child) && !!child.CONTENTS?.opacity?.TYPE)
+		.sort(([a], [b]) => byName(a, b))
+	for (const [key, child] of children) {
+		const path = `${relPath}/${key}`
+		const label = [...labels, child.DESCRIPTION || key]
+		out.push([path, label.join(' / ')])
+		collectNestedSurfaces(child, path, label, out)
+	}
+}
+
 /** Bank names: the choices of the active bank parameter, in MadMapper's order, else the Bank-N nodes */
 export function bankNames(root: OscQueryNode, dialect: Dialect): string[] {
 	const active = findNode(root, dialect.activeBankPath)
@@ -264,10 +290,19 @@ export function extractCommon(
 		.map(([name]) => name)
 		.sort(byName)
 
-	const surfaces = Object.entries(findNode(root, '/surfaces')?.CONTENTS ?? {})
+	const surfaceNode = findNode(root, '/surfaces')
+	const topSurfaces = Object.entries(surfaceNode?.CONTENTS ?? {})
 		.filter(([name, node]) => name !== 'selected' && isFolder(node))
 		.map(([name]) => name)
 		.sort(byName)
+	// surfaces inside folders come after the top-level ones, so that the ids of these keep their place
+	const nested: [string, string][] = []
+	for (const name of topSurfaces) {
+		const node = surfaceNode?.CONTENTS?.[name]
+		collectNestedSurfaces(node, name, [node?.DESCRIPTION || name], nested)
+	}
+	const surfaces = [...topSurfaces, ...nested.map(([path]) => path)]
+	const surfaceLabels: Record<string, string> = Object.fromEntries(nested)
 
 	const fixtures: FixtureInfo[] = []
 	collectFixtures(findNode(root, '/fixtures'), '', [], fixtures)
@@ -288,6 +323,7 @@ export function extractCommon(
 		mediaLabels,
 		modules,
 		surfaces,
+		surfaceLabels,
 		fixtures,
 		videoOutputs,
 		banks: found.length ? found : ['Bank-1'],
