@@ -36,9 +36,30 @@ import {
 	type CueState,
 	type ProjectStructure,
 } from './structure.js'
+import { LISTENED_BRANCHES, OscQueryListener, fetchHostInfo, isListenable } from './listen.js'
+
+type Mm6Config = ModuleConfig & {
+	/** receive /master, /surfaces and /fixtures over OSC Query LISTEN instead of polling them */
+	listen: boolean
+}
+
+const normalizeMm6Config = (config: Partial<Mm6Config> | undefined): Mm6Config => ({
+	...normalizeConfig(config),
+	listen: config?.listen !== false,
+})
+
+const LISTEN_FIELD: SomeCompanionConfigField = {
+	type: 'checkbox',
+	id: 'listen',
+	label: 'Receive master, surfaces and fixtures as they change (OSC Query LISTEN)',
+	description: 'Off: they are polled like the rest.',
+	width: 6,
+	default: true,
+	isVisibleExpression: '$(options:oscQueryEnabled)',
+}
 
 export type ModuleSchema = {
-	config: ModuleConfig
+	config: Mm6Config
 	secrets: undefined
 	actions: ActionsSchema
 	feedbacks: FeedbacksSchema
@@ -57,9 +78,11 @@ const STRUCTURE_PATHS = ['/media', '/fixtures', '/application']
 /** Branches without which the lists would lose items (a project without fixtures may not publish /fixtures) */
 const REQUIRED_FOR_STRUCTURE = ['/media', '/surfaces', '/modules', '/master']
 const STRUCTURE_POLL_EVERY = 10
+/** Least time between two attempts to open the LISTEN websocket */
+const LISTEN_RETRY_MS = 10000
 
 export default class ModuleInstance extends InstanceBase<ModuleSchema> implements MadMapperHost {
-	config!: ModuleConfig
+	config!: Mm6Config
 
 	/** Last known value of every OSC address (from OSC Query, feedback, or what we sent) */
 	readonly state = new Map<string, JsonValue>()
@@ -80,12 +103,36 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 	private feedbackSocket: SharedUdpSocket | undefined
 	private destroyed = false
 
+	/** Parameters are subscribed to when something reads them: only what buttons and variables use is pushed */
+	private readonly listener = new OscQueryListener({
+		onOpen: (url) => {
+			this.log('info', `MadMapper pushes ${LISTENED_BRANCHES.join(', ')} (LISTEN on ${url})`)
+			this.pollCount = 0 // re-read what changed while the socket was closed
+		},
+		onClose: (reason, wasOpen) => {
+			this.log(wasOpen ? 'info' : 'debug', `LISTEN unavailable, polling ${LISTENED_BRANCHES.join(', ')}: ${reason}`)
+		},
+		onValues: (values) => {
+			const now = Date.now()
+			for (const path of values.keys()) this.pushedAt.set(path, now)
+			this.applyValues(values)
+		},
+		onPathChange: (command, path) => {
+			this.log('debug', `${command} ${path}`)
+			this.pollCount = 0
+		},
+	})
+	/** When each pushed parameter last arrived: a poll that started earlier must not overwrite it */
+	private readonly pushedAt = new Map<string, number>()
+	private listenAttemptAt = 0
+	private listenStarting = false
+
 	constructor(internal: unknown) {
 		super(internal)
 	}
 
-	async init(config: ModuleConfig): Promise<void> {
-		this.config = normalizeConfig(config)
+	async init(config: Mm6Config): Promise<void> {
+		this.config = normalizeMm6Config(config)
 		this.updateDefinitions()
 		this.start()
 	}
@@ -95,9 +142,11 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 		this.stop()
 	}
 
-	async configUpdated(config: ModuleConfig): Promise<void> {
+	async configUpdated(config: Mm6Config): Promise<void> {
 		this.stop()
-		this.config = normalizeConfig(config)
+		this.config = normalizeMm6Config(config)
+		this.listener.reset()
+		this.pushedAt.clear()
 		this.state.clear()
 		this.ranges.clear()
 		this.paramIndex = new Map()
@@ -109,7 +158,7 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 	}
 
 	getConfigFields(): SomeCompanionConfigField[] {
-		return GetConfigFields(true)
+		return [...GetConfigFields(true), LISTEN_FIELD]
 	}
 
 	// ---------------------------------------------------------------------------
@@ -118,6 +167,7 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 	private start(): void {
 		this.destroyed = false
 		this.pollCount = 0
+		this.listenAttemptAt = 0
 		this.setupFeedbackListener()
 
 		if (this.config.oscQueryEnabled) {
@@ -136,6 +186,7 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 		this.pollTimer = undefined
 		if (this.refreshTimer) clearTimeout(this.refreshTimer)
 		this.refreshTimer = undefined
+		this.listener.close()
 		if (this.feedbackSocket) {
 			try {
 				this.feedbackSocket.close()
@@ -162,16 +213,25 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 		const withStructure = this.pollCount % STRUCTURE_POLL_EVERY === 0 || !this.oscQueryConnected
 		this.pollCount++
 		let pollAgainNow = false
+		const startedAt = Date.now()
 		try {
+			// pushed branches are still read with the structure, which catches anything LISTEN missed
+			const listening = this.listener.isOpen
 			const paths = [
-				...LIVE_PATHS,
+				...LIVE_PATHS.filter((path) => !listening || !LISTENED_BRANCHES.includes(path)),
 				DIALECT.activeBankPath,
 				...this.structure.banks.map((bank) => `${bankPath(bank)}/setup`),
 				...this.structure.conductorBanks.map(conductorPath),
 				...livePathsForMovies(this.structure.movies),
 			]
 			// which cue root answers tells the layout (6.1 or 6.2)
-			if (withStructure) paths.push(...STRUCTURE_PATHS, ...LAYOUTS.map((layout) => `${layout.cueRoot}/active_bank`))
+			if (withStructure) {
+				paths.push(
+					...STRUCTURE_PATHS,
+					...LISTENED_BRANCHES,
+					...LAYOUTS.map((layout) => `${layout.cueRoot}/active_bank`),
+				)
+			}
 			const read = await this.read(paths)
 			const first = [...read.values()][0]
 			if ([...read.values()].every((r) => r.status === 'rejected')) {
@@ -244,8 +304,10 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 				this.pollCount = 0 // cue grid edited in MadMapper: re-read the structure on the next poll
 			}
 
+			for (const [path, pushed] of this.pushedAt) if (pushed >= startedAt) values.delete(path)
 			this.applyValues(values)
 			this.setOscQueryConnected(true)
+			void this.startListening()
 		} catch (e) {
 			this.setOscQueryConnected(false, e instanceof Error ? e.message : String(e))
 		} finally {
@@ -259,6 +321,28 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 						: Math.max(this.config.pollInterval, 3000)
 				this.pollTimer = setTimeout(() => void this.poll(), delay)
 			}
+		}
+	}
+
+	/** Open the LISTEN websocket if MadMapper offers it; until it is open, the pushed branches are polled */
+	private async startListening(): Promise<void> {
+		if (!this.config.listen || this.listener.isOpen || this.listener.isConnecting || this.listenStarting) return
+		if (Date.now() - this.listenAttemptAt < LISTEN_RETRY_MS) return
+		this.listenAttemptAt = Date.now()
+		this.listenStarting = true
+		try {
+			const { host, queryPort } = resolveTargets(this.config)
+			const info = await fetchHostInfo(host, queryPort, Math.max(1500, this.config.pollInterval * 4))
+			if (!info.listen) {
+				this.log('debug', 'MadMapper does not offer LISTEN: polling everything')
+				return
+			}
+			const ports = [...new Set([info.wsPort ?? queryPort, queryPort])]
+			if (!this.destroyed) this.listener.connect(ports.map((port) => `ws://${host}:${port}`))
+		} catch (e) {
+			this.log('debug', `HOST_INFO not read, polling everything: ${e instanceof Error ? e.message : String(e)}`)
+		} finally {
+			this.listenStarting = false
 		}
 	}
 
@@ -291,6 +375,8 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 	private setOscQueryConnected(connected: boolean, error?: string): void {
 		if (connected === this.oscQueryConnected) return
 		this.oscQueryConnected = connected
+		// a socket to a MadMapper that no longer answers HTTP may be half-open, and would never report closing
+		if (!connected) this.listener.close()
 		if (connected) {
 			const { host, queryPort } = resolveTargets(this.config)
 			this.log('info', `Connected to MadMapper OSC Query on ${host}:${queryPort}`)
@@ -392,12 +478,22 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 		if (changed) this.scheduleRefresh()
 	}
 
+	/**
+	 * What a button or variable reads under a pushed branch is subscribed to, so that it arrives as it changes.
+	 * Only once a poll has reported it: the variables read parameters a project may not have (laser levels).
+	 */
+	private current(path: string): JsonValue | undefined {
+		const value = this.state.get(path)
+		if (value !== undefined && this.config.listen && isListenable(path)) this.listener.listen(path)
+		return value
+	}
+
 	getValue(path: string): JsonValue | undefined {
-		return this.state.get(path)
+		return this.current(path)
 	}
 
 	getBool(path: string): boolean {
-		return isTruthy(this.state.get(path))
+		return isTruthy(this.current(path))
 	}
 
 	/** Range declared by MadMapper for a parameter, or the fallback */
@@ -406,7 +502,7 @@ export default class ModuleInstance extends InstanceBase<ModuleSchema> implement
 	}
 
 	getNumber(path: string): number | undefined {
-		let value = this.state.get(path)
+		let value = this.current(path)
 		if (Array.isArray(value)) value = value[0]
 		if (typeof value === 'boolean') return value ? 1 : 0
 		const n = Number(value)

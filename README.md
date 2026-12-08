@@ -5,7 +5,7 @@
 - Commands are sent over OSC, using the predefined addresses documented in the
   [OSC Commands & Channels List](https://docs.madmapper.com/madmapper/6/11.-live-performance-and-control/osc-commands-and-channels-list).
 - Choose the **Light** (default) or **Full** edition in the connection settings. Light keeps a reduced set of actions, feedbacks and presets; buttons using something else stop working until you go back to Full.
-- Live state (feedbacks, variables, media / bank / marker / cue lists) is read through MadMapper's OSC Query server (on the same port as the OSC input, 8010, in MadMapper 6.1.5; announced via Bonjour as `_oscjson._tcp`). Only small branches are polled; the cue grid state comes from `<bank>/setup`.
+- Live state (feedbacks, variables, media / bank / marker / cue lists) is read through MadMapper's OSC Query server (on the same port as the OSC input, 8010, in MadMapper 6.1.5; announced via Bonjour as `_oscjson._tcp`). Only small branches are polled; the cue grid state comes from `<bank>/setup`. When MadMapper offers OSC Query LISTEN, the parameters of `/master`, `/surfaces` and `/fixtures` that buttons and variables read are pushed over its websocket instead, and those branches are only re-read with the structure.
 - Cue banks are read from `/timelines` (MadMapper 6.1) or `/show` (6.2), whichever the open project answers on, and addressed by name.
 - Optional: values sent back by MadMapper over OSC can be received on a local UDP port.
 
@@ -36,4 +36,5 @@ To load the module from source, point Companion's _Developer modules path_ (in t
 | `src/structure.ts`                                                    | What is read from the project (media, fixtures, cues…)                                                                    |
 | `src/actions.ts`, `feedbacks.ts`, `variables.ts`, `presets.ts`        | Shared definitions plus the ones only MadMapper 6 has (conductor, timeline editor, laser outputs, buffers, cell settings) |
 | `src/main.ts`                                                         | Instance: OSC sending, OSC Query polling, cue state, feedback listener                                                    |
+| `src/listen.ts`                                                       | OSC Query LISTEN over MadMapper's websocket, for /master, /surfaces and /fixtures                                         |
 | `src/upgrades.ts`                                                     | Migration of buttons made with older versions                                                                             |

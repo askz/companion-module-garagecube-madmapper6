@@ -12,6 +12,8 @@ The connection turns green once OSC Query answers. If it stays red, commands are
 
 The module only reads the small parts of MadMapper 6's parameter tree it needs; the full tree is several MB.
 
+Master levels, surfaces and fixtures arrive as they change: the module subscribes over OSC Query **LISTEN** to the ones your buttons and variables use, so it does not poll them. Media, cues and conductors are still polled, since MadMapper does not push them. If MadMapper does not offer LISTEN, or the connection for it drops, everything is polled. The **Receive master, surfaces and fixtures as they change** setting switches LISTEN off.
+
 #### MadMapper 6.1 and 6.2
 
 MadMapper 6.2 moved the cue banks from `/timelines` to `/show` and renamed the grid: columns are **tasks** and rows are **lines** (`scenes_N`, `cues_N`). The module finds which one the open project uses and sends to the right addresses, so the same buttons work with both. The actions keep the words column and row; on 6.2 they mean task and line.
